@@ -7,6 +7,7 @@ const { createBridge, focusCodexDesktop } = require('./providers/create-bridge')
 const codexSettings = require('./codex-settings');
 const codexUsage = require('./codex-usage');
 const padPrefs = require('./pad-prefs');
+const windowState = require('./window-state');
 const i18n = require('./i18n');
 const mac = require('./platform');
 const skillManager = require('./skill-manager');
@@ -746,10 +747,15 @@ function isPadChordKey(key, code) {
 }
 
 /** Quit stays ⌘⇧Q · Edit roles = paste/copy in inputs */
+let appMenuKey = null;
 function installAppMenu() {
   const isMac = process.platform === 'darwin';
   const { t } = require('./i18n');
   const loc = padPrefs.getLocale();
+  // Rebuild the native menu only when something it shows (locale) changed.
+  const menuKey = `${process.platform}|${loc}`;
+  if (menuKey === appMenuKey) return;
+  appMenuKey = menuKey;
   const openPanel = (panel) => () => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:openPanel', panel);
   };
@@ -822,12 +828,20 @@ function createWindow() {
   const railWidth = 210;
   const winW = baseWidth + railWidth;
   const winH = 596;
+  const userData = app.getPath('userData');
+  const restored = windowState.restorePosition(
+    windowState.loadPosition(userData),
+    { width: winW, height: winH },
+    screen.getAllDisplays().map((d) => d.workArea)
+  );
 
   mainWindow = new BrowserWindow({
     width: winW,
     height: winH,
-    x: Math.round(sw - winW - 40),
-    y: Math.round(sh - winH - 40),
+    x: restored ? restored.x : Math.round(sw - winW - 40),
+    y: restored ? restored.y : Math.round(sh - winH - 40),
+    // Show after the first paint (ready-to-show) so the pad never appears empty.
+    show: false,
     frame: false,
     transparent: true,
     resizable: false,
@@ -852,6 +866,34 @@ function createWindow() {
   // Re-apply after the window exists as well. This keeps the macOS menu
   // available when dev mode reloads/recreates the BrowserWindow.
   installAppMenu();
+  const win = mainWindow;
+  let shown = false;
+  const showOnce = () => {
+    if (shown || win.isDestroyed()) return;
+    shown = true;
+    win.show();
+  };
+  win.once('ready-to-show', showOnce);
+  setTimeout(showOnce, 1500).unref?.();
+
+  // Remember the pad position (window is fixed-size; 250ms batch, flushed on close).
+  const positionSaver = windowState.createDebouncedSaver((pos) => windowState.savePosition(userData, pos), 250);
+  const queuePositionSave = () => {
+    if (win.isDestroyed() || win.isFullScreen()) return;
+    const [x, y] = win.getPosition();
+    positionSaver.schedule({ x, y });
+  };
+  win.on('move', queuePositionSave);
+  win.on('moved', queuePositionSave);
+  win.on('close', () => {
+    if (!win.isFullScreen()) {
+      const b = win.getNormalBounds();
+      positionSaver.schedule({ x: b.x, y: b.y });
+    }
+    positionSaver.flush();
+  });
+
+  win.webContents.on('did-start-loading', () => stateDeduper.reset());
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
 
   mainWindow.webContents.on('did-finish-load', () => {
@@ -881,8 +923,11 @@ function createWindow() {
   attachPadHotkeys(mainWindow);
 }
 
+const stateDeduper = windowState.createStateDeduper();
 function pushState(state) {
   if (mainWindow && !mainWindow.isDestroyed()) {
+    // Polling refreshes re-emit identical state every second; skip those.
+    if (!stateDeduper.shouldSend(state)) return;
     mainWindow.webContents.send('codex:state', state);
   }
 }
