@@ -8,6 +8,7 @@ const codexSettings = require('./codex-settings');
 const codexUsage = require('./codex-usage');
 const padPrefs = require('./pad-prefs');
 const windowState = require('./window-state');
+const { startFrontAppWatch, padContextPollMs } = require('./front-app-watch');
 const i18n = require('./i18n');
 const mac = require('./platform');
 const skillManager = require('./skill-manager');
@@ -402,6 +403,13 @@ function trialDenied() {
 /** Global pad shortcuts armed while Codex CLI terminal is frontmost */
 let cliPadGlobalsArmed = false;
 let padContextTimer = null;
+let padContextPollEvery = null;
+let padContextWatching = false;
+let frontAppWatch = null;
+/** Last isOurCliFrontmost() result — drives the slow poll while our CLI is in front */
+let lastCliFrontmost = false;
+let padSyncRunning = false;
+let padSyncAgain = false;
 let lastFocusedCliSlotCheck = 0;
 
 /** Base defs — modifier (⌘ ⌥ ⌃ ⇪) chosen in pad prefs */
@@ -560,12 +568,33 @@ function rearmPadHotkeys() {
  * 3) Elsewhere → unregistered (OS / other apps keep their shortcuts)
  */
 async function syncPadHotkeyContext() {
+  // 겹쳐 돌지 않게: 도는 중에 또 부르면 끝난 뒤 한 번만 더
+  if (padSyncRunning) {
+    padSyncAgain = true;
+    return;
+  }
+  padSyncRunning = true;
+  try {
+    await syncPadHotkeyContextOnce();
+  } finally {
+    padSyncRunning = false;
+    reschedulePadContextPoll();
+    if (padSyncAgain) {
+      padSyncAgain = false;
+      syncPadHotkeyContext();
+    }
+  }
+}
+
+async function syncPadHotkeyContextOnce() {
   try {
     if (trialLocked()) {
+      lastCliFrontmost = false;
       unregisterCliPadGlobals();
       return;
     }
     if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) {
+      lastCliFrontmost = false;
       unregisterCliPadGlobals();
       return;
     }
@@ -579,10 +608,12 @@ async function syncPadHotkeyContext() {
     const padFocused = mainWindow.isFocused();
     if (padFocused) {
       // Local before-input owns chords — do not also arm globals (avoids races)
+      lastCliFrontmost = false;
       unregisterCliPadGlobals();
       return;
     }
     const cliOurs = await mac.isOurCliFrontmost();
+    lastCliFrontmost = !!cliOurs;
     if (cliOurs) {
       registerCliPadGlobals();
       const now = Date.now();
@@ -597,20 +628,54 @@ async function syncPadHotkeyContext() {
   }
 }
 
-function startPadContextWatch() {
-  if (padContextTimer) return;
-  // Tight loop so CLI focus steals chords quickly after leaving the pad
-  padContextTimer = setInterval(() => {
-    syncPadHotkeyContext();
-  }, 200);
-  syncPadHotkeyContext();
-}
-
-function stopPadContextWatch() {
+function stopPadContextPoll() {
   if (padContextTimer) {
     clearInterval(padContextTimer);
     padContextTimer = null;
   }
+  padContextPollEvery = null;
+}
+
+/** 폴링은 필요할 때만(앞 앱 알림이 대신함) — 간격이 바뀔 때만 타이머를 다시 건다. */
+function reschedulePadContextPoll() {
+  if (!padContextWatching) return stopPadContextPoll();
+  const every = padContextPollMs({
+    visible: !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()),
+    watcherAlive: !!frontAppWatch?.alive(),
+    cliFrontmost: lastCliFrontmost,
+    capslockMode: padPrefs.getHotkeyModifier() === 'capslock',
+  });
+  if (every === padContextPollEvery) return;
+  stopPadContextPoll();
+  if (every == null) return;
+  padContextPollEvery = every;
+  padContextTimer = setInterval(() => syncPadHotkeyContext(), every);
+}
+
+function startPadContextWatch() {
+  if (padContextWatching) return;
+  padContextWatching = true;
+  // 앞 앱이 바뀔 때만 깨어난다(예전: 200ms마다 osascript → 유휴 CPU 큼)
+  if (!frontAppWatch) {
+    frontAppWatch = startFrontAppWatch({
+      onChange: () => syncPadHotkeyContext(),
+      onExit: () => {
+        frontAppWatch = null;
+        reschedulePadContextPoll(); // 알림이 죽으면 1초 폴링으로 대체
+      },
+    });
+  }
+  syncPadHotkeyContext();
+}
+
+function stopPadContextWatch() {
+  padContextWatching = false;
+  stopPadContextPoll();
+  if (frontAppWatch) {
+    frontAppWatch.stop();
+    frontAppWatch = null;
+  }
+  lastCliFrontmost = false;
   unregisterCliPadGlobals();
 }
 
@@ -1058,6 +1123,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('will-quit', () => {
+  stopPadContextWatch();
   for (const cwd of [...devServers.keys()]) stopDevServer(cwd);
   bridge?.stop();
   if (coordinatorHealthTimer) clearInterval(coordinatorHealthTimer);

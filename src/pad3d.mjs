@@ -3,6 +3,10 @@ import { RoundedBoxGeometry } from './vendor/geometries/RoundedBoxGeometry.mjs';
 import { RoomEnvironment } from './vendor/RoomEnvironment.mjs';
 import { iconImageUrl } from './icons.mjs';
 import { playKeyDown, playKeyUp, playDialTick, playJoyTick } from './key-sounds.mjs';
+import { createRenderScheduler } from './render-scheduler.mjs';
+
+/** 아이콘 그림이 늦게 로드되면 다시 그리도록 알림 */
+const textureReadyListeners = new Set();
 
 /** Match HUD legend (--thinking/complete/input/error); slightly brighter for readability */
 const STATUS_COLOR = {
@@ -148,6 +152,7 @@ function makeIconTexture(iconId) {
       ctx.drawImage(scratch, minX, minY, bw, bh, dx, dy, dw, dh);
     }
     tex.needsUpdate = true;
+    for (const fn of [...textureReadyListeners]) fn();
   };
   img.src = url;
   return tex;
@@ -953,7 +958,8 @@ export function createPad3D(container, handlers = {}) {
   let joyCx = 0;
   let joyCz = 0;
   let bodyDragging = false;
-  let raf = 0;
+  // 필요할 때만 그린다 — 가만히 있으면 rAF를 멈춘다(예전: 매 프레임 렌더)
+  let invalidate = () => {};
 
   function applyJoyPose(x, z) {
     // light, snappy tilt — vertical throw rides a slightly left-shifted axis
@@ -983,6 +989,7 @@ export function createPad3D(container, handlers = {}) {
 
   /** Snap stick to center (e.g. when app loses focus to Codex / other windows). */
   function resetJoy() {
+    invalidate();
     joyDragging = false;
     joyTx = 0;
     joyTz = 0;
@@ -993,6 +1000,7 @@ export function createPad3D(container, handlers = {}) {
   }
 
   function onFocusLost() {
+    invalidate();
     // Soft recenter only — pad is re-focused after Codex shortcuts so keep usable
     joyTx = 0;
     joyTz = 0;
@@ -1062,6 +1070,7 @@ export function createPad3D(container, handlers = {}) {
 
   function pressVisual(obj, down) {
     if (!obj) return;
+    invalidate();
     if (obj.userData.type === 'agent' || obj.userData.type === 'cmd') {
       obj.position.y = down ? 0.28 : 0.42;
     }
@@ -1073,6 +1082,7 @@ export function createPad3D(container, handlers = {}) {
   }
 
   function setTouchLayer(layer) {
+    invalidate();
     touchLeds.forEach((led, i) => {
       const on = i === layer;
       led.material.emissive.setHex(on ? 0x2d9dff : 0x101a24);
@@ -1101,6 +1111,7 @@ export function createPad3D(container, handlers = {}) {
   }
 
   renderer.domElement.addEventListener('pointerdown', (e) => {
+    invalidate();
     const obj = pick(e);
     if (!obj) {
       bodyDragging = true;
@@ -1145,6 +1156,7 @@ export function createPad3D(container, handlers = {}) {
       dialLastAngle = a;
       dialRotation -= (cw * Math.PI) / 180;
       dialKnob.rotation.y = dialRotation;
+      invalidate();
       if (Math.abs(cw) > 2) {
         playDialTick(cw);
       }
@@ -1165,6 +1177,7 @@ export function createPad3D(container, handlers = {}) {
       }
       joyTx = dx;
       joyTz = dy;
+      invalidate();
       const dist = Math.hypot(dx, dy);
       if (dist > 0.07) {
         const dir =
@@ -1179,6 +1192,7 @@ export function createPad3D(container, handlers = {}) {
   });
 
   renderer.domElement.addEventListener('pointerup', (e) => {
+    invalidate();
     if (bodyDragging) {
       bodyDragging = false;
       renderer.domElement.style.cursor = 'default';
@@ -1219,6 +1233,7 @@ export function createPad3D(container, handlers = {}) {
   });
 
   renderer.domElement.addEventListener('pointercancel', (e) => {
+    invalidate();
     if (bodyDragging) handlers.onBodyDrag?.('end', { x: e.screenX, y: e.screenY });
     bodyDragging = false;
     renderer.domElement.style.cursor = 'default';
@@ -1244,20 +1259,21 @@ export function createPad3D(container, handlers = {}) {
       const cw = e.deltaY > 0 ? -12 : 12;
       dialRotation -= (cw * Math.PI) / 180;
       dialKnob.rotation.y = dialRotation;
+      invalidate();
       handlers.onDialDelta?.(cw);
     },
     { passive: false }
   );
 
-  function animate() {
-    raf = requestAnimationFrame(animate);
+  function drawFrame(now) {
     // Keep glow size locked — selection is color/opacity only
     agents.forEach((a) => {
       if (a.userData.glow) a.userData.glow.scale.set(1, 1, 1);
     });
     // Soft breathing on the outer shell when a clear key is selected
-    if (chassis.userData.glowPulse && !chassisRecording) {
-      const pulse = 0.22 + (Math.sin(performance.now() * 0.0028) * 0.5 + 0.5) * 0.12;
+    const pulsing = !!(chassis.userData.glowPulse && !chassisRecording);
+    if (pulsing) {
+      const pulse = 0.22 + (Math.sin(now * 0.0028) * 0.5 + 0.5) * 0.12;
       chassis.material.emissiveIntensity = pulse;
     }
     // snappy follow + quick spring return
@@ -1268,8 +1284,19 @@ export function createPad3D(container, handlers = {}) {
     if (Math.abs(joyCz) < 0.0008) joyCz = 0;
     applyJoyPose(joyCx, joyCz);
     renderer.render(scene, camera);
+    // 스틱이 아직 따라가는 중이면 다음 프레임, 숨쉬기만 있으면 20fps, 아니면 멈춤
+    const joyMoving = joyDragging || joyCx !== joyTx || joyCz !== joyTz;
+    if (joyMoving) return 'animate';
+    if (pulsing && !document.hidden) return 'slow';
+    return undefined;
   }
-  animate();
+  const scheduler = createRenderScheduler((now) => drawFrame(now ?? performance.now()), { slowMs: 50 });
+  invalidate = scheduler.invalidate;
+  textureReadyListeners.add(invalidate);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) invalidate();
+  });
+  invalidate();
 
   function resize() {
     const ww = container.clientWidth;
@@ -1277,10 +1304,11 @@ export function createPad3D(container, handlers = {}) {
     camera.aspect = ww / hh;
     camera.updateProjectionMatrix();
     renderer.setSize(ww, hh);
+    invalidate();
   }
   window.addEventListener('resize', resize);
 
-  return {
+  const api = {
     setAgent(i, { status = 'idle', selected = false } = {}) {
       const a = agents[i];
       if (!a) return;
@@ -1427,16 +1455,19 @@ export function createPad3D(container, handlers = {}) {
       const t = map[dir] || map.up;
       joyTx = t.x;
       joyTz = t.z;
+      invalidate();
       playJoyTick(dir);
       setTimeout(() => {
         joyTx = 0;
         joyTz = 0;
+        invalidate();
       }, holdMs);
       return true;
     },
     resetJoy,
     dispose() {
-      cancelAnimationFrame(raf);
+      scheduler.dispose();
+      textureReadyListeners.delete(invalidate);
       window.removeEventListener('resize', resize);
       window.removeEventListener('blur', onFocusLost);
       renderer.dispose();
@@ -1444,6 +1475,16 @@ export function createPad3D(container, handlers = {}) {
     },
     dom: renderer.domElement,
   };
+  // 바깥에서 상태를 바꾸는 모든 호출(setAgent·setKeyIcon·setCmdActive…) 뒤엔 한 번 다시 그린다
+  for (const [name, fn] of Object.entries(api)) {
+    if (typeof fn !== 'function' || name === 'dispose') continue;
+    api[name] = function (...args) {
+      const out = fn.apply(this, args);
+      invalidate();
+      return out;
+    };
+  }
+  return api;
 }
 
 void LAYOUT;

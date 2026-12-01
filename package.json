@@ -19,6 +19,7 @@
     "test:coordinator": "node scripts/test-agent-coordinator.js",
     "test:coordinator:stress": "node scripts/test-agent-coordinator-stress.js",
     "test:controls": "node scripts/test-control-reliability.js",
+    "test:idle": "node --test scripts/test-idle-cpu.mjs",
     "test:providers": "node scripts/test-provider-compatibility.js",
     "test:providers:codex": "node scripts/test-codex-provider-probe.js",
     "test:connection": "node scripts/test-codex-connection.js",
