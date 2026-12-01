@@ -2204,3 +2204,18 @@ button {
 .dot.complete { background: var(--complete); }
 .dot.input { background: var(--input); }
 .dot.error { background: var(--error); }
+
+/* Respect the macOS "Reduce motion" setting: drop decorative motion
+   (hover lifts, panel pops, progress slides) but keep the status loops
+   (link pulse, thinking ring, key pulse) because they carry agent state. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .icon-picker-card { animation: none; }
+  .chrome-btn:hover,
+  .usage-card:hover { transform: none; }
+}

@@ -22,6 +22,7 @@
     "test:providers": "node scripts/test-provider-compatibility.js",
     "test:providers:codex": "node scripts/test-codex-provider-probe.js",
     "test:connection": "node scripts/test-codex-connection.js",
+    "test:defaults": "node --test scripts/test-electron-defaults.js",
     "ensure:whisper": "node scripts/ensure-whisper.js",
     "dist:mac": "electron-builder --mac dir --arm64",
     "dist:dmg": "electron-builder --mac dmg --arm64",
