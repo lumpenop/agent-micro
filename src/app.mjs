@@ -733,6 +733,7 @@ const ONBOARDING_GITHUB_SKIP_KEY = 'agent-micro-onboarding-github-skipped-v1';
 let onboardingDirectory = '';
 let onboardingGitHubStatus = { checked: false, connected: false, clientInstalled: false };
 let onboardingGitHubBusy = false;
+let onboardingStartBusy = false;
 let onboardingGitHubSkipped = localStorage.getItem(ONBOARDING_GITHUB_SKIP_KEY) === '1';
 
 function onboardingComplete() {
@@ -790,7 +791,7 @@ function updateOnboardingUI() {
     githubSkipBtn.textContent = onboardingGitHubSkipped ? t('onboarding.github.skipped') : t('onboarding.github.skip');
   }
   if (folderBtn) folderBtn.disabled = !connected || !githubSettled;
-  if (startBtn) startBtn.disabled = !ready;
+  if (startBtn) startBtn.disabled = !ready || onboardingStartBusy;
   if (loginGateBtn) loginGateBtn.disabled = connected;
   if (loginGateBtn) loginGateBtn.textContent = connected ? t('onboarding.done') : t('onboarding.connect.button');
 }
@@ -3412,14 +3413,19 @@ loginGateBtn?.addEventListener('click', async () => {
 
 document.getElementById('onboarding-folder-btn')?.addEventListener('click', async () => {
   if (!state.connected) return;
-  const result = await api?.chooseCodexWorkingDirectory?.();
-  if (!result?.ok || !result.path) return;
-  const current = await api?.getCodexSettings?.();
-  const saved = await api?.saveCodexSettings?.({ ...(current?.settings || {}), working_directory: result.path });
-  if (!saved?.ok) { flashAction(saved?.error || t('flash.settingsFail')); return; }
-  onboardingDirectory = result.path;
-  updateOnboardingUI();
-  flashAction(t('onboarding.folder.saved'));
+  try {
+    const result = await api?.chooseCodexWorkingDirectory?.();
+    if (result?.canceled) return;
+    if (!result?.ok || !result.path) { flashAction(result?.error || t('flash.settingsFail')); return; }
+    const current = await api?.getCodexSettings?.();
+    const saved = await api?.saveCodexSettings?.({ ...(current?.settings || {}), working_directory: result.path });
+    if (!saved?.ok) { flashAction(saved?.error || t('flash.settingsFail')); return; }
+    onboardingDirectory = result.path;
+    updateOnboardingUI();
+    flashAction(t('onboarding.folder.saved'));
+  } catch (error) {
+    flashAction(error?.message || t('flash.settingsFail'));
+  }
 });
 
 document.getElementById('onboarding-github-btn')?.addEventListener('click', async () => {
@@ -3457,12 +3463,21 @@ document.getElementById('onboarding-github-skip-btn')?.addEventListener('click',
 });
 
 document.getElementById('onboarding-start-btn')?.addEventListener('click', async () => {
-  if ((!onboardingGitHubStatus.connected && !onboardingGitHubSkipped) || !state.connected || !onboardingDirectory) return;
-  const result = await api?.select?.(0, false);
-  if (result?.ok === false) { flashAction(result.error || t('flash.connectFail')); return; }
-  localStorage.setItem(ONBOARDING_KEY, '1');
-  hideLoginGate();
-  flashAction(t('onboarding.started'));
+  if (onboardingStartBusy || (!onboardingGitHubStatus.connected && !onboardingGitHubSkipped) || !state.connected || !onboardingDirectory) return;
+  onboardingStartBusy = true;
+  updateOnboardingUI();
+  try {
+    const result = await api?.select?.(0, false);
+    if (!result?.ok) { flashAction(result?.error || t('flash.connectFail')); return; }
+    localStorage.setItem(ONBOARDING_KEY, '1');
+    hideLoginGate();
+    flashAction(t('onboarding.started'));
+  } catch (error) {
+    flashAction(error?.message || t('flash.connectFail'));
+  } finally {
+    onboardingStartBusy = false;
+    updateOnboardingUI();
+  }
 });
 state.provider = 'codex';
 state.linkMode = 'cli';

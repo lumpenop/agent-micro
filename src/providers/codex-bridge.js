@@ -195,9 +195,12 @@ class CodexBridge extends EventEmitter {
     customProvider = false,
     heartbeatFailureLimit = HEARTBEAT_FAILURE_LIMIT,
     reconnectDelays = RECONNECT_DELAYS_MS,
+    findCodex = findCodexNative,
   } = {}) {
     super();
     this.customProvider = !!customProvider;
+    this._findCodex = findCodex;
+    this._selectPending = new Map();
     this.provider = this.customProvider ? 'api' : 'codex';
     /** @type {'cli'} */
     this.linkMode = 'cli';
@@ -422,7 +425,7 @@ class CodexBridge extends EventEmitter {
   }
 
   async checkLogin() {
-    const bin = findCodexNative();
+    const bin = this._findCodex();
     if (!bin) {
       this._loggedIn = false;
       return { hasCodex: false, loggedIn: false };
@@ -564,7 +567,7 @@ class CodexBridge extends EventEmitter {
 
   /** Connect via CLI app-server (stdio or proxy). */
   async connect({ forceLogin = false } = {}) {
-    const bin = findCodexNative();
+    const bin = this._findCodex();
     if (!bin) {
       this._seedDemo();
       this.emitState(lt('bridge.missing'));
@@ -628,7 +631,7 @@ class CodexBridge extends EventEmitter {
 
   async start({ reconnecting = false } = {}) {
     this._reconnectEnabled = true;
-    const bin = findCodexNative();
+    const bin = this._findCodex();
     if (!bin) {
       this._reconnectEnabled = false;
       this._seedDemo();
@@ -1063,15 +1066,23 @@ class CodexBridge extends EventEmitter {
 
   async select(index, { focus = false } = {}) {
     const requested = Math.max(0, Math.min(5, index));
+    if (this._selectPending.has(requested)) return this._selectPending.get(requested);
+    const pending = this._selectNow(requested);
+    this._selectPending.set(requested, pending);
+    try { return await pending; }
+    finally { this._selectPending.delete(requested); }
+  }
 
+  async _selectNow(requested) {
     // CLI: Agent 1 = new window · 2–6 = split in that window only (in order)
     let slot = requested;
     try {
       // Always bring the Agent CLI pane forward on select (ignore dbl-tap flag).
       const r = await this.ensureAgentCliWindow(requested, { focus: true });
-      if (r?.mode === 'blocked') {
-        this.emitState(r.error || lt('bridge.order'));
-        return { ok: false, reason: r.reason || 'blocked', slot: requested };
+      if (!r?.ok) {
+        const error = r?.error || r?.reason || lt('bridge.windowFail', { err: 'CLI unavailable' });
+        this.emitState(error);
+        return { ok: false, reason: r?.reason || 'cli-window', error, slot: requested };
       }
       if (typeof r?.slot === 'number') slot = r.slot;
       this.selected = slot;
@@ -1082,7 +1093,7 @@ class CodexBridge extends EventEmitter {
       if (a.status === 'off') {
         a.status = 'idle';
         if (!a.name || a.name === '—') a.name = this._slotName(slot);
-        a.cwd = this._configuredWorkingDirectory();
+        a.cwd = this._configuredWorkingDirectory(slot);
         a.projectName = this._projectName(a.cwd);
       }
       const liveCwd = await mac.getCliSlotWorkingDirectory?.(slot);
@@ -1271,7 +1282,7 @@ class CodexBridge extends EventEmitter {
    * @param {string} sub e.g. '' | 'fork --last' | 'resume <uuid>'
    */
   _codexSubcommand(sub, slot = this.selected) {
-    const bin = findCodexNative();
+    const bin = this._findCodex();
     let base = 'codex';
     if (!bin) {
       /* PATH fallback */
@@ -1319,6 +1330,23 @@ class CodexBridge extends EventEmitter {
    *        focus defaults to true; pass false for voice prep (keep pad key focus).
    */
   async ensureAgentCliWindow(slot, opts = {}) {
+    const bin = this._findCodex();
+    if (!bin) {
+      return { ok: false, reason: 'missing', error: lt('bridge.missing') };
+    }
+    try {
+      fs.accessSync(typeof bin === 'object' ? bin.path : bin, typeof bin === 'object' ? fs.constants.R_OK : fs.constants.X_OK);
+    } catch {
+      return { ok: false, reason: 'cli-permission', error: 'Codex CLI is not executable' };
+    }
+    const settings = require('../codex-settings').load();
+    const profile = require('../agent-rules').slotConfig(settings, slot);
+    try {
+      require('../codex-settings').validateWorkingDirectory(profile.working_directory, `Agent ${slot + 1} working folder`);
+      require('../codex-settings').validateWorkingDirectory(settings.working_directory);
+    } catch (error) {
+      return { ok: false, reason: 'invalid-project', error: error.message };
+    }
     return mac.ensureCodexCliWindow(slot, {
       focus: opts.focus !== false,
       command: opts.command || this._codexCliCommand(slot),

@@ -132,12 +132,20 @@ function safetyWarnings(settings) {
 function validateAgentSlots(slots) {
   for (const [index, slot] of normalizeAgentSlots(slots).entries()) {
     if (!slot.working_directory) continue;
-    if (!path.isAbsolute(slot.working_directory)) throw new Error(`Agent ${index + 1} working folder must be absolute`);
-    try {
-      if (!fs.statSync(slot.working_directory).isDirectory()) throw new Error('not a directory');
-    } catch {
-      throw new Error(`Agent ${index + 1} working folder is unavailable: ${slot.working_directory}`);
-    }
+    validateWorkingDirectory(slot.working_directory, `Agent ${index + 1} working folder`);
+  }
+  return true;
+}
+
+function validateWorkingDirectory(directory, label = 'Project folder') {
+  const value = String(directory || '').trim();
+  if (!value) return true;
+  if (!path.isAbsolute(value)) throw new Error(`${label} must be absolute`);
+  try {
+    if (!fs.statSync(value).isDirectory()) throw new Error('not a directory');
+    fs.accessSync(value, fs.constants.R_OK | fs.constants.X_OK);
+  } catch {
+    throw new Error(`${label} is unavailable: ${value}`);
   }
   return true;
 }
@@ -605,6 +613,7 @@ function removeManagedBlock(toml) {
 
 function save(partial) {
   const next = normalize({ ...load(), ...partial });
+  validateWorkingDirectory(next.working_directory);
   validateWritableRoots(next.writable_roots);
   validateAgentSlots(next.agent_slots);
   const warnings = [];
@@ -700,5 +709,6 @@ module.exports = {
   CODEXIGNORE_SAMPLE,
   validateWritableRoots,
   validateAgentSlots,
+  validateWorkingDirectory,
   safetyWarnings,
 };

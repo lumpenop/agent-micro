@@ -1327,6 +1327,7 @@ ipcMain.handle('codexSettings:save', async (_e, partial) => {
   let merged;
   try {
     merged = { ...codexSettings.load(), ...(partial || {}) };
+    codexSettings.validateWorkingDirectory(codexSettings.normalize(merged).working_directory);
     codexSettings.validateWritableRoots(codexSettings.normalize(merged).writable_roots);
     codexSettings.validateAgentSlots(codexSettings.normalize(merged).agent_slots);
   } catch (error) {
@@ -1351,11 +1352,22 @@ ipcMain.handle('codexSettings:save', async (_e, partial) => {
 });
 ipcMain.handle('codexSettings:chooseWorkingDirectory', async () => {
   if (trialLocked()) return trialDenied();
-  const r = await dialog.showOpenDialog(mainWindow, {
-    title: i18n.t(padPrefs.getLocale(), 'settings.workingDirectory.choose'),
-    properties: ['openDirectory', 'createDirectory'],
-  });
-  return r.canceled ? { ok: false, canceled: true } : { ok: true, path: r.filePaths?.[0] || '' };
+  let r;
+  try {
+    r = await dialog.showOpenDialog(mainWindow, {
+      title: i18n.t(padPrefs.getLocale(), 'settings.workingDirectory.choose'),
+      properties: ['openDirectory', 'createDirectory'],
+    });
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+  if (r.canceled || !r.filePaths?.[0]) return { ok: false, canceled: true };
+  try {
+    codexSettings.validateWorkingDirectory(r.filePaths[0]);
+    return { ok: true, path: r.filePaths[0] };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
 });
 function rulesWorkingDirectory(cwd) {
   const candidates = [

@@ -102,4 +102,4 @@ function resolve(settings, slot) {
   };
 }
 
-module.exports = { cleanRules, effectiveWorkingDirectory, loadProject, projectRoot, resolve, saveProject };
+module.exports = { cleanRules, effectiveWorkingDirectory, loadProject, projectRoot, resolve, saveProject, slotConfig };

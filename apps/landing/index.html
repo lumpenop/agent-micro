@@ -28,7 +28,8 @@
     <link rel="stylesheet" href="./styles.css" />
     <link rel="stylesheet" href="./quality.css" />
     <link rel="stylesheet" href="./product.css" />
-  </head>
+    <link rel="stylesheet" href="./contact-ui.css" />
+</head>
   <body class="product-page">
     <header class="site-header">
       <div class="nav-shell">
@@ -324,5 +325,20 @@
     </footer>
     <script src="./config.js"></script>
     <script src="./script.js"></script>
-  </body>
+  
+<a class="contact-shortcut" href="#contact">문의하기</a>
+<section class="contact-panel" id="contact" aria-labelledby="contact-title" data-contact-service="Agent Micro">
+ <h2 id="contact-title">문의하기</h2><p>서비스: <strong>Agent Micro</strong></p>
+ <form class="contact-form">
+  <label>답변받을 이메일<input name="email" type="email" autocomplete="email" required maxlength="254" /></label>
+  <label>문의 내용<textarea name="message" required minlength="10" maxlength="4000" rows="6" aria-describedby="contact-help"></textarea></label>
+  <p id="contact-help">10~4,000자로 입력해 주세요. 비밀번호·결제정보 등 민감한 정보는 넣지 마세요.</p>
+  <label class="contact-trap" aria-hidden="true">웹사이트<input name="website" tabindex="-1" autocomplete="off" /></label>
+  <label class="contact-consent"><input name="consent" type="checkbox" required />문의 답변을 위해 이메일과 문의 내용을 운영자 및 메일 발송 서비스에 전송하는 데 동의합니다.</label>
+  <button type="submit">문의 전송</button><p class="contact-status" role="status" aria-live="polite"></p>
+ </form>
+</section>
+
+<script src="./contact-ui.js" defer></script>
+</body>
 </html>
